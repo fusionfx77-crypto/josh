@@ -559,11 +559,21 @@ def liquidity_sweeps(df: pd.DataFrame, swings: list[Swing]) -> list[Sweep]:
 def load_dotenv(path: str = ".env") -> None:
     if not os.path.exists(path):
         return
-    for line in open(path, encoding="utf-8"):
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
+    with open(path, encoding="utf-8-sig") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
             k, v = line.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+            k = k.strip()
+            if k.startswith("export "):
+                k = k[7:].strip()
+            if not k:
+                continue
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+                v = v[1:-1].strip()
+            os.environ.setdefault(k, v)
 
 
 @dataclass
@@ -629,7 +639,7 @@ class Config:
                    scan_interval=_env_int("SCAN_INTERVAL", 15, 1, 3600),
                    server_utc_offset_hours=_env_opt_float("SERVER_UTC_OFFSET_HOURS", -14.0, 14.0),
                    mt5_share_account=e("MT5_SHARE_ACCOUNT", "").lower() in ("1", "true", "yes"),
-                   telegram_bot_token=e("TELEGRAM_BOT_TOKEN", ""), telegram_chat_id=e("TELEGRAM_CHAT_ID", ""),
+                   telegram_bot_token=e("TELEGRAM_BOT_TOKEN", "").strip(), telegram_chat_id=e("TELEGRAM_CHAT_ID", "").strip(),
                    calendar_url=e("CALENDAR_URL", cls.calendar_url), host=e("HOST", "127.0.0.1"),
                    port=_env_int("PORT", 8000, 1, 65535))
 
@@ -2075,22 +2085,31 @@ class Notifier:
         self.token, self.chat_id, self._client = token, chat_id, client
 
     def telegram_result(self, text: str) -> dict:
-        if not (self.token and self.chat_id):
+        token, chat_id = (self.token or "").strip(), (self.chat_id or "").strip()
+        if not (token and chat_id):
             return {"configured": False, "sent": False, "error": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env"}
         if not text:
             return {"configured": True, "sent": False, "error": "empty message"}
         try:
-            import httpx
-            url = f"https://api.telegram.org/bot{self.token}/sendMessage"
-            payload = {"chat_id": self.chat_id, "text": text[:4096]}
+            url = f"https://api.telegram.org/bot{token}/sendMessage"
+            payload = {"chat_id": chat_id, "text": text[:4096]}
             if self._client is not None:
                 r = self._client.post(url, json=payload)
             else:
+                import httpx
                 with httpx.Client(timeout=10) as client:
                     r = client.post(url, json=payload)
             if r.status_code == 200:
                 return {"configured": True, "sent": True, "error": ""}
-            return {"configured": True, "sent": False, "error": f"Telegram HTTP {r.status_code}"}
+            desc = ""
+            try:
+                body = r.json()
+                if isinstance(body, dict) and isinstance(body.get("description"), str):
+                    desc = body["description"].replace(token, "[redacted]").replace("\n", " ").strip()[:140]
+            except Exception:
+                desc = ""
+            msg = f"Telegram HTTP {r.status_code}: {desc}" if desc else f"Telegram HTTP {r.status_code}"
+            return {"configured": True, "sent": False, "error": msg}
         except Exception as exc:
             log.warning("telegram failed: %s", type(exc).__name__)     # never log the token
             return {"configured": True, "sent": False, "error": type(exc).__name__}
@@ -2754,7 +2773,7 @@ def prepare(base: Path) -> tuple[Config, bool]:
             "APEX_ENV=production\n"
             "# Broker server time minus UTC in hours (e.g. 2 or 3). Recommended; otherwise auto-detected while the market is open.\n"
             "# SERVER_UTC_OFFSET_HOURS=2\n"
-            "# TELEGRAM_BOT_TOKEN=\n# TELEGRAM_CHAT_ID=\n# CALENDAR_URL=\n"
+            "# TELEGRAM_BOT_TOKEN=\n# TELEGRAM_CHAT_ID=\n# TELEGRAM_STARTUP_PING=1\n# CALENDAR_URL=\n"
             "# MT5_PATH=\n# MT5_LOGIN=\n# MT5_PASSWORD=\n# MT5_SERVER=\n"
             "# Set to 1 to show your MT5 balance/equity on the dashboard (off by default).\n# MT5_SHARE_ACCOUNT=0\n", encoding="utf-8")
         try:
@@ -2806,7 +2825,16 @@ def main(provider=None, open_browser: bool = True, serve: bool = True, base: Opt
     print(f"  MT5 connected : {'YES' if pf['mt5_connected'] else 'NO (waiting to reconnect)'}")
     print(f"  UTC offset    : {pf['server_offset_hours'] if pf['server_offset_hours'] is not None else 'auto-detect on live tick'} ({pf['server_offset_source']})")
     print(f"  Active session: {pf['active_session_utc'] or 'OUTSIDE ' + str(pf['allowed_sessions'])}")
-    print(f"  Telegram      : {'configured' if pf['telegram_configured'] else 'off (optional in .env)'}")
+    if pf["telegram_configured"]:
+        ping_enabled = os.environ.get("TELEGRAM_STARTUP_PING", "1").strip().lower() not in ("0", "false", "no")
+        if ping_enabled:
+            tg = engine.notifier.telegram_result("APEX FX started — live BUY/SELL Telegram alerts are active.")
+            tg_line = "connected (startup ping sent)" if tg["sent"] else f"ERROR — {tg['error']}"
+        else:
+            tg_line = "configured (startup ping disabled)"
+    else:
+        tg_line = "off (optional in .env)"
+    print(f"  Telegram      : {tg_line}")
     print("  Access key    : stored in .env next to this script." + (" (created now)" if created else ""))
     print("Close this window to stop APEX.\n")
     if open_browser:
@@ -4063,6 +4091,29 @@ def test_notifier_telegram_result_and_clear_action_text():
         "rr": 1.61, "confidence": 79, "risk": {"lots": 0.21, "risk_amount": 48.3},
     })
     assert "NEW SIGNAL EURUSD SELL" in txt and "Action: SELL EURUSD" in txt and "0.21 lots" in txt
+
+
+def test_load_dotenv_handles_utf8_bom_and_quotes(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_bytes('\ufeffTELEGRAM_BOT_TOKEN="  123:abc  "\nexport TELEGRAM_CHAT_ID=\'987654\'\n=ignored\n'.encode("utf-8"))
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    load_dotenv(str(env))
+    assert os.environ["TELEGRAM_BOT_TOKEN"] == "123:abc"
+    assert os.environ["TELEGRAM_CHAT_ID"] == "987654"
+
+
+def test_notifier_telegram_surfaces_api_error_description():
+    class FakeResp:
+        status_code = 400
+        def json(self):
+            return {"ok": False, "description": "Bad Request: chat not found for 123:secret"}
+    class FakeClient:
+        def post(self, url, json):
+            return FakeResp()
+    res = Notifier("123:secret", "999", client=FakeClient()).telegram_result("ping")
+    assert res["configured"] is True and res["sent"] is False
+    assert "chat not found" in res["error"] and "123:secret" not in res["error"]
 
 
 if __name__ == "__main__":

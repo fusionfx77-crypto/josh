@@ -1,4 +1,4 @@
---- apex_fx_original.py
+--- apex_fx.py
 +++ apex_fx_improved.py
 @@ -45,7 +45,7 @@
  if __name__ == "__main__":
@@ -200,7 +200,33 @@
      return pd.DataFrame({"adx": _wilder(dx.dropna(), n).reindex(df.index), "plus_di": pdi, "minus_di": mdi})
  
  
-@@ -532,17 +588,61 @@
+@@ -503,11 +559,21 @@
+ def load_dotenv(path: str = ".env") -> None:
+     if not os.path.exists(path):
+         return
+-    for line in open(path, encoding="utf-8"):
+-        line = line.strip()
+-        if line and not line.startswith("#") and "=" in line:
++    with open(path, encoding="utf-8-sig") as f:
++        for line in f:
++            line = line.strip()
++            if not line or line.startswith("#") or "=" not in line:
++                continue
+             k, v = line.split("=", 1)
+-            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
++            k = k.strip()
++            if k.startswith("export "):
++                k = k[7:].strip()
++            if not k:
++                continue
++            v = v.strip()
++            if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
++                v = v[1:-1].strip()
++            os.environ.setdefault(k, v)
+ 
+ 
+ @dataclass
+@@ -532,17 +598,61 @@
      @classmethod
      def from_env(cls) -> "Config":
          e = os.environ.get
@@ -249,7 +275,8 @@
 +                   scan_interval=_env_int("SCAN_INTERVAL", 15, 1, 3600),
 +                   server_utc_offset_hours=_env_opt_float("SERVER_UTC_OFFSET_HOURS", -14.0, 14.0),
                     mt5_share_account=e("MT5_SHARE_ACCOUNT", "").lower() in ("1", "true", "yes"),
-                    telegram_bot_token=e("TELEGRAM_BOT_TOKEN", ""), telegram_chat_id=e("TELEGRAM_CHAT_ID", ""),
+-                   telegram_bot_token=e("TELEGRAM_BOT_TOKEN", ""), telegram_chat_id=e("TELEGRAM_CHAT_ID", ""),
++                   telegram_bot_token=e("TELEGRAM_BOT_TOKEN", "").strip(), telegram_chat_id=e("TELEGRAM_CHAT_ID", "").strip(),
                     calendar_url=e("CALENDAR_URL", cls.calendar_url), host=e("HOST", "127.0.0.1"),
 -                   port=int(e("PORT", "8000")))
 +                   port=_env_int("PORT", 8000, 1, 65535))
@@ -267,7 +294,7 @@
  
  
  ALL_STRATEGIES = ("liquidity_sweep_reversal", "trend_continuation", "fvg_retest", "order_block_reaction", "breakout_retest",
-@@ -575,7 +675,6 @@
+@@ -575,7 +685,6 @@
      },
  }
  SESSIONS_UTC = {"asia": (0, 8), "london": (7, 16), "new_york": (12, 21)}
@@ -275,7 +302,7 @@
  _SP = contextvars.ContextVar("strategy_params", default=None)
  
  
-@@ -617,7 +716,12 @@
+@@ -617,7 +726,12 @@
      if isinstance(o, (list, tuple)):
          return [jsonable(v) for v in o]
      if isinstance(o, (np.floating, float)):
@@ -289,7 +316,7 @@
      if isinstance(o, np.integer):
          return int(o)
      if isinstance(o, np.bool_):
-@@ -625,7 +729,6 @@
+@@ -625,7 +739,6 @@
      return o
  
  
@@ -297,7 +324,7 @@
  _PX = contextvars.ContextVar("px_digits", default=5)
  
  
-@@ -732,6 +835,7 @@
+@@ -732,6 +845,7 @@
      """PDH/PDL/PWH/PWL from closed H1 candles (server-time day/week boundaries)."""
      if df_h1.empty:
          return {}
@@ -305,7 +332,7 @@
      dt = pd.to_datetime(df_h1["time"], unit="s")
      out: dict = {}
      day = dt.dt.normalize()
-@@ -807,7 +911,7 @@
+@@ -807,7 +921,7 @@
      """Lowest percentile rank (0-1) of Bollinger bandwidth over the `prior` candles BEFORE the last candle, relative to
      the previous `lookback` values. Small = volatility was contracted (squeeze)."""
      bb = bollinger(close, n, k)
@@ -314,7 +341,7 @@
      if len(bw) < lookback + prior + 1:
          return None
      ref, recent = bw.iloc[-(lookback + 1):-1], bw.iloc[-(prior + 1):-1]
-@@ -941,7 +1045,7 @@
+@@ -941,7 +1055,7 @@
          if pull and names:
              prot = float(ex.df["low"].iloc[-5:].min()) if d == "buy" else float(ex.df["high"].iloc[-5:].max())
              out.append(Candidate("trend_continuation", d, prot,
@@ -323,7 +350,7 @@
                                    f"{_ct(ex)} pullback to EMA20 {px(iv['ema20'])} held above EMA50 {px(iv['ema50'])}" if d == "buy"
                                    else f"{_ct(ex)} pullback to EMA20 {px(iv['ema20'])} held below EMA50 {px(iv['ema50'])}",
                                    f"{_ct(ex)} resumption pattern: {', '.join(names)}"]))
-@@ -1000,7 +1104,7 @@
+@@ -1000,7 +1114,7 @@
          if touched and names:
              prot = float(d_["low"]) if d == "buy" else float(d_["high"])
              out.append(Candidate("range_reversal", d, prot,
@@ -332,7 +359,7 @@
                                    f"{_ct(ex)} rejection pattern: {', '.join(names)}"], True))
      return out
  
-@@ -1129,8 +1233,12 @@
+@@ -1129,8 +1243,12 @@
      names = [n for n, dr in ex.patterns if dr == db and n != "inside_bar"]
      rev = [n for n in names if n != "momentum_candle"]
      f["candle"] = {"value": 1.0 if rev else 0.6 if names else 0.0, "note": f"{_ct(ex)}: {names or 'none'}"}
@@ -347,7 +374,7 @@
      f["momentum"] = {"value": sum(agree) / 3, "note": f"RSI {iv['rsi']:.1f}, MACD hist {iv['macd_hist']:.5g}, ADX {iv['adx']:.1f} (+DI {iv['plus_di']:.1f}/-DI {iv['minus_di']:.1f}); single combined category"}
      for k in f:
          f[k]["weight"] = weights[k]
-@@ -1168,7 +1276,12 @@
+@@ -1168,7 +1286,12 @@
      for k, v in prev.items():
          if (d == "buy" and k in ("PDH", "PWH") and v > entry) or (d == "sell" and k in ("PDL", "PWL") and v < entry):
              out.append((v, f"{k} {px(v)}"))
@@ -361,7 +388,7 @@
  
  
  def symbol_currencies(core: str) -> tuple[str, str]:
-@@ -1180,10 +1293,18 @@
+@@ -1180,10 +1303,18 @@
  
  
  def news_currencies(core: str) -> list[str]:
@@ -384,7 +411,7 @@
      return [base, quote]
  
  
-@@ -1410,7 +1531,7 @@
+@@ -1410,7 +1541,7 @@
      p, ev = [], sig.get("evidence") or {}
      e, sl, t = sig["entry"], sig["sl"], [sig["tp1"], sig["tp2"], sig["tp3"]]
      vals = [e, sl] + t
@@ -393,7 +420,7 @@
          return ["non-finite price level"]
      buy = sig["direction"] == "buy"
      if buy and not (sl < e < t[0] < t[1] < t[2]):
-@@ -1478,9 +1599,11 @@
+@@ -1478,9 +1609,11 @@
              f"   ADX14 {iv['adx']:.1f} (+DI {iv['plus_di']:.1f} / -DI {iv['minus_di']:.1f}): trend strength {'adequate' if iv['adx'] >= 20 else 'weak'}; ATR14 {iv['atr']:.5g} sets stop scale",
              *([f"   Session VWAP {px(ex['vwap']['value'])} (anchored {fmt_t(ex['vwap']['anchor_time'])}, {ex['vwap']['bars']} candles, tick-volume weighted; FX has no central volume)"] if ex.get("vwap") and ex["vwap"]["volume_valid"] else []),
              "", "7. ENTRY JUSTIFICATION"] + [f"   {n}" for n in ev["strategy"]["notes"]]
@@ -406,7 +433,7 @@
      for i, tp in enumerate(calc["tps"], 1):
          pro.append(f"   TP{i} {px(tp['price'])}: {tp['basis']} - RR 1:{tp['rr']:.2f}")
      pro += ["", "9. MULTI-TIMEFRAME AGREEMENT"]
-@@ -1529,6 +1652,8 @@
+@@ -1529,6 +1662,8 @@
  def realized_r(sig: dict, hits: int, mtm_r: Optional[float] = None) -> float:
      """Equal-thirds scale-out at TP1/TP2/TP3; the remainder exits at -1R (stop, no break-even move) or at mark-to-market."""
      dist = abs(sig["entry"] - sig["sl"])
@@ -415,7 +442,7 @@
      rs = [abs(sig[k] - sig["entry"]) / dist for k in ("tp1", "tp2", "tp3")]
      rest = -1.0 if mtm_r is None else mtm_r
      return (sum(rs[:hits]) + (3 - hits) * rest) / 3
-@@ -1610,6 +1735,9 @@
+@@ -1610,6 +1745,9 @@
  CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS ix_signals_status ON signals(status);
  CREATE INDEX IF NOT EXISTS ix_signals_symbol ON signals(symbol);
@@ -425,7 +452,7 @@
  """
  _JSON_COLS = ("invalidation", "risk", "supporting", "contradicting")
  
-@@ -1620,6 +1748,11 @@
+@@ -1620,6 +1758,11 @@
          self.conn.row_factory = sqlite3.Row
          self.lock = threading.RLock()
          with self.lock:
@@ -437,7 +464,7 @@
              self.conn.executescript(SCHEMA)
              self.conn.commit()
  
-@@ -1646,10 +1779,14 @@
+@@ -1646,10 +1789,14 @@
                                    vals + list(extra.values()))
              except sqlite3.IntegrityError:
                  return False
@@ -456,7 +483,7 @@
          return True
  
      def get_signal(self, sid: str) -> Optional[dict]:
-@@ -1704,10 +1841,36 @@
+@@ -1704,10 +1851,36 @@
  
      def set_settings(self, patch: dict) -> dict:
          with self.lock:
@@ -495,7 +522,7 @@
  
      def meta_get(self, key: str) -> Optional[Any]:
          with self.lock:
-@@ -1781,12 +1944,23 @@
+@@ -1781,12 +1954,23 @@
      return {tf: df[df["time"] + TF_SECONDS[tf] <= t_end].tail(keep).reset_index(drop=True) for tf, df in candles.items()}
  
  
@@ -521,7 +548,7 @@
      news = {"status": "UNAVAILABLE", "blocked": None}
      trades, i, n_sig, skipped = [], 0, 0, 0
      while i < len(ex) and n_sig < max_signals:
-@@ -1810,7 +1984,7 @@
+@@ -1810,7 +1994,7 @@
              dist = abs(sig["entry"] - sig["sl"])
              lot_price = spec.tick_value / spec.tick_size if spec.tick_size else 0
              comm_px = costs["commission_per_lot"] / lot_price if lot_price else 0.0
@@ -530,7 +557,7 @@
              trades.append({"ts": sig["trigger_ts"], "symbol": symbol, "strategy": sig["strategy"], "timeframe": ex_tf,
                             "session": session_of(datetime.fromtimestamp(sig["trigger_ts"] - costs["utc_offset"], tz=timezone.utc), list(SESSIONS_UTC)) or "off",
                             "r": upd["outcome_r"] - cost_r, "r_gross": upd["outcome_r"], "rr": sig["rr"], "direction": sig["direction"]})
-@@ -1850,32 +2024,39 @@
+@@ -1850,32 +2034,39 @@
              if dt.tzinfo is None:
                  dt = dt.replace(tzinfo=timezone.utc)
              out.append(NewsEvent(int(dt.timestamp()), str(it["country"]).upper(), str(it.get("impact", "")).title(), str(it.get("title", ""))))
@@ -578,32 +605,43 @@
          return self.status
  
      def blocked(self, core: str, utc_ts: float, pre_min: int, post_min: int) -> Optional[str]:
-@@ -1893,23 +2074,42 @@
+@@ -1893,23 +2084,51 @@
      def __init__(self, token: str = "", chat_id: str = "", client=None):
          self.token, self.chat_id, self._client = token, chat_id, client
  
 -    def telegram(self, text: str) -> bool:
-+    def telegram_result(self, text: str) -> dict:
-         if not (self.token and self.chat_id):
+-        if not (self.token and self.chat_id):
 -            return False
++    def telegram_result(self, text: str) -> dict:
++        token, chat_id = (self.token or "").strip(), (self.chat_id or "").strip()
++        if not (token and chat_id):
 +            return {"configured": False, "sent": False, "error": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env"}
 +        if not text:
 +            return {"configured": True, "sent": False, "error": "empty message"}
          try:
-             import httpx
+-            import httpx
 -            client = self._client or httpx.Client(timeout=10)
 -            r = client.post(f"https://api.telegram.org/bot{self.token}/sendMessage", json={"chat_id": self.chat_id, "text": text})
 -            return r.status_code == 200
-+            url = f"https://api.telegram.org/bot{self.token}/sendMessage"
-+            payload = {"chat_id": self.chat_id, "text": text[:4096]}
++            url = f"https://api.telegram.org/bot{token}/sendMessage"
++            payload = {"chat_id": chat_id, "text": text[:4096]}
 +            if self._client is not None:
 +                r = self._client.post(url, json=payload)
 +            else:
++                import httpx
 +                with httpx.Client(timeout=10) as client:
 +                    r = client.post(url, json=payload)
 +            if r.status_code == 200:
 +                return {"configured": True, "sent": True, "error": ""}
-+            return {"configured": True, "sent": False, "error": f"Telegram HTTP {r.status_code}"}
++            desc = ""
++            try:
++                body = r.json()
++                if isinstance(body, dict) and isinstance(body.get("description"), str):
++                    desc = body["description"].replace(token, "[redacted]").replace("\n", " ").strip()[:140]
++            except Exception:
++                desc = ""
++            msg = f"Telegram HTTP {r.status_code}: {desc}" if desc else f"Telegram HTTP {r.status_code}"
++            return {"configured": True, "sent": False, "error": msg}
          except Exception as exc:
              log.warning("telegram failed: %s", type(exc).__name__)     # never log the token
 -            return False
@@ -630,7 +668,7 @@
  
      @staticmethod
      def status_text(s: dict, status: str, price: float, note: str) -> str:
-@@ -1941,18 +2141,32 @@
+@@ -1941,18 +2160,32 @@
                  log.exception("emit failed")
  
      def discover(self, settings: dict) -> None:
@@ -666,7 +704,7 @@
              if t:
                  ticks.append(t.time)
          found = detect_server_offset(ticks, time.time())
-@@ -1960,6 +2174,46 @@
+@@ -1960,6 +2193,46 @@
              self.offset = found; self.db.meta_set("server_offset", found)
          elif self.offset is None:
              self.offset = self.db.meta_get("server_offset")
@@ -713,7 +751,7 @@
  
      def account(self) -> dict:
          """MT5 balance/equity, only when the user authorised it (MT5_SHARE_ACCOUNT=1). Login/server are never exposed."""
-@@ -1987,7 +2241,7 @@
+@@ -1987,7 +2260,7 @@
          for sig in self.db.open_signals():
              try:
                  df = md.closed_candles(sig["symbol"], sig["timeframe"], 300)
@@ -722,7 +760,7 @@
                  log.warning("tracking %s: %s", sig["symbol"], exc); continue
              new = df[df["time"] > (sig["last_check_ts"] or sig["trigger_ts"])]
              if new.empty:
-@@ -2006,12 +2260,10 @@
+@@ -2006,12 +2279,10 @@
          if not self.symbols or time.time() - self._disc_at > 3600:
              self.discover(settings)
          self.resolve_offset()
@@ -736,7 +774,7 @@
          self._emit("connection", **self.status())
          if self.state != ConnectionState.LIVE:
              return
-@@ -2037,9 +2289,10 @@
+@@ -2037,9 +2308,10 @@
                  news = {"status": self.calendar.status,
                          "blocked": self.calendar.blocked(core_name(sym), utc_ts, settings["news_pre_min"], settings["news_post_min"])}
                  res = analyze_symbol(sym, cat, spec, candles, tick.ask - tick.bid, tick.time, self.offset, settings, news,
@@ -749,7 +787,7 @@
                  if res.signal and self.db.save_signal(res.signal):
                      open_sigs.append(res.signal)
                      self._emit("signal", signal={k: v for k, v in res.signal.items() if k != "evidence"})
-@@ -2074,8 +2327,17 @@
+@@ -2074,8 +2346,17 @@
      FastAPI = None
  
  
@@ -768,7 +806,7 @@
      bad = [k for k in patch if k not in DEFAULT_SETTINGS]
      if bad:
          raise ValueError(f"unknown settings: {bad}")
-@@ -2085,8 +2347,8 @@
+@@ -2085,8 +2366,8 @@
      for k, (lo, hi) in num.items():
          if k in patch:
              v = patch[k]
@@ -779,7 +817,7 @@
      if "sessions" in patch and (not isinstance(patch["sessions"], list) or not set(patch["sessions"]) <= set(SESSIONS_UTC)):
          raise ValueError(f"sessions must be a subset of {list(SESSIONS_UTC)}")
      if "news_unavailable" in patch and patch["news_unavailable"] not in ("warn", "block"):
-@@ -2095,9 +2357,7 @@
+@@ -2095,9 +2376,7 @@
          if k in patch and (not isinstance(patch[k], dict) or not set(patch[k]) <= keys or not all(isinstance(x, bool) for x in patch[k].values())):
              raise ValueError(f"{k} must map {sorted(keys)} to booleans")
      if "weights" in patch:
@@ -790,7 +828,7 @@
      if "strategies_enabled" in patch:
          se = patch["strategies_enabled"]
          if not isinstance(se, dict) or not set(se) <= set(ALL_STRATEGIES) or not all(isinstance(x, bool) for x in se.values()):
-@@ -2112,21 +2372,34 @@
+@@ -2112,21 +2391,34 @@
              raise ValueError(f"strategy_params keys must be within {sorted(ranges)}")
          for k, v in spp.items():
              lo, hi = ranges[k]
@@ -835,7 +873,7 @@
  
  
  class _Hub:
-@@ -2165,6 +2438,16 @@
+@@ -2165,6 +2457,16 @@
  
      app = FastAPI(title="APEX FX Intelligence", lifespan=lifespan)
  
@@ -852,7 +890,7 @@
      def ok(key: str) -> bool:
          return cfg.env == "dev" and not cfg.api_key or (bool(cfg.api_key) and hmac.compare_digest(key or "", cfg.api_key))
  
-@@ -2187,6 +2470,33 @@
+@@ -2187,6 +2489,33 @@
          need(x_api_key)
          return jsonable(engine.status())
  
@@ -886,7 +924,7 @@
      @app.get("/api/account")
      async def account(x_api_key: str = Header(default="")):
          need(x_api_key)
-@@ -2196,8 +2506,9 @@
+@@ -2196,8 +2525,9 @@
      async def overview(x_api_key: str = Header(default="")):
          need(x_api_key)
          st, s = engine.status(), db.get_settings()
@@ -898,7 +936,7 @@
          return jsonable({"status": st, "stats": db_stats(db), "signals_today": gen_today,
                           "configured_balance": s["balance"], "risk_pct": s["risk_pct"],
                           "account": engine.account()})
-@@ -2229,12 +2540,15 @@
+@@ -2229,12 +2559,15 @@
          sigs = [r for r in db.list_signals(open_only=True) if r["category"] == "gold"]
          return jsonable({"symbol": sym, "row": engine.rows.get(sym), "levels": engine.levels.get(sym), "signals": sigs})
  
@@ -916,7 +954,7 @@
          return jsonable(df.tail(300)[["time", "open", "high", "low", "close"]].to_dict("records"))
  
      @app.get("/api/settings")
-@@ -2246,7 +2560,11 @@
+@@ -2246,7 +2579,11 @@
      async def put_settings(request: Request, x_api_key: str = Header(default="")):
          need(x_api_key)
          try:
@@ -929,7 +967,7 @@
          except (ValueError, TypeError) as exc:
              raise HTTPException(422, str(exc))
          return jsonable(db.set_settings(patch))
-@@ -2254,23 +2572,45 @@
+@@ -2254,23 +2591,45 @@
      @app.get("/api/risk/size")
      async def risk_size(symbol: str, entry: float, sl: float, x_api_key: str = Header(default="")):
          need(x_api_key)
@@ -984,7 +1022,7 @@
          res.pop("trades", None)
          return jsonable(res)
  
-@@ -2300,71 +2640,104 @@
+@@ -2300,71 +2659,104 @@
  <title>APEX FX Intelligence</title>
  <script src="https://cdn.tailwindcss.com"></script>
  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
@@ -1140,8 +1178,12 @@
  </script></body></html>"""
  
  
-@@ -2384,6 +2757,10 @@
-             "# TELEGRAM_BOT_TOKEN=\n# TELEGRAM_CHAT_ID=\n# CALENDAR_URL=\n"
+@@ -2381,9 +2773,13 @@
+             "APEX_ENV=production\n"
+             "# Broker server time minus UTC in hours (e.g. 2 or 3). Recommended; otherwise auto-detected while the market is open.\n"
+             "# SERVER_UTC_OFFSET_HOURS=2\n"
+-            "# TELEGRAM_BOT_TOKEN=\n# TELEGRAM_CHAT_ID=\n# CALENDAR_URL=\n"
++            "# TELEGRAM_BOT_TOKEN=\n# TELEGRAM_CHAT_ID=\n# TELEGRAM_STARTUP_PING=1\n# CALENDAR_URL=\n"
              "# MT5_PATH=\n# MT5_LOGIN=\n# MT5_PASSWORD=\n# MT5_SERVER=\n"
              "# Set to 1 to show your MT5 balance/equity on the dashboard (off by default).\n# MT5_SHARE_ACCOUNT=0\n", encoding="utf-8")
 +        try:
@@ -1151,7 +1193,7 @@
          created = True
      load_dotenv(str(env_path))
      cfg = Config.from_env()
-@@ -2424,8 +2801,13 @@
+@@ -2424,8 +2820,22 @@
          return app, engine, cfg, created
      cfg.port = find_free_port(cfg.host, cfg.port)
      url = f"http://{cfg.host}:{cfg.port}/"
@@ -1161,12 +1203,21 @@
 +    print(f"  MT5 connected : {'YES' if pf['mt5_connected'] else 'NO (waiting to reconnect)'}")
 +    print(f"  UTC offset    : {pf['server_offset_hours'] if pf['server_offset_hours'] is not None else 'auto-detect on live tick'} ({pf['server_offset_source']})")
 +    print(f"  Active session: {pf['active_session_utc'] or 'OUTSIDE ' + str(pf['allowed_sessions'])}")
-+    print(f"  Telegram      : {'configured' if pf['telegram_configured'] else 'off (optional in .env)'}")
++    if pf["telegram_configured"]:
++        ping_enabled = os.environ.get("TELEGRAM_STARTUP_PING", "1").strip().lower() not in ("0", "false", "no")
++        if ping_enabled:
++            tg = engine.notifier.telegram_result("APEX FX started — live BUY/SELL Telegram alerts are active.")
++            tg_line = "connected (startup ping sent)" if tg["sent"] else f"ERROR — {tg['error']}"
++        else:
++            tg_line = "configured (startup ping disabled)"
++    else:
++        tg_line = "off (optional in .env)"
++    print(f"  Telegram      : {tg_line}")
 +    print("  Access key    : stored in .env next to this script." + (" (created now)" if created else ""))
      print("Close this window to stop APEX.\n")
      if open_browser:
          threading.Timer(2.0, lambda: webbrowser.open(f"{url}?k={cfg.api_key}")).start()
-@@ -3554,5 +3936,134 @@
+@@ -3554,5 +3964,157 @@
      assert len(shown["strategies_enabled"]) == 10
  
  
@@ -1297,6 +1348,29 @@
 +        "rr": 1.61, "confidence": 79, "risk": {"lots": 0.21, "risk_amount": 48.3},
 +    })
 +    assert "NEW SIGNAL EURUSD SELL" in txt and "Action: SELL EURUSD" in txt and "0.21 lots" in txt
++
++
++def test_load_dotenv_handles_utf8_bom_and_quotes(tmp_path, monkeypatch):
++    env = tmp_path / ".env"
++    env.write_bytes('\ufeffTELEGRAM_BOT_TOKEN="  123:abc  "\nexport TELEGRAM_CHAT_ID=\'987654\'\n=ignored\n'.encode("utf-8"))
++    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
++    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
++    load_dotenv(str(env))
++    assert os.environ["TELEGRAM_BOT_TOKEN"] == "123:abc"
++    assert os.environ["TELEGRAM_CHAT_ID"] == "987654"
++
++
++def test_notifier_telegram_surfaces_api_error_description():
++    class FakeResp:
++        status_code = 400
++        def json(self):
++            return {"ok": False, "description": "Bad Request: chat not found for 123:secret"}
++    class FakeClient:
++        def post(self, url, json):
++            return FakeResp()
++    res = Notifier("123:secret", "999", client=FakeClient()).telegram_result("ping")
++    assert res["configured"] is True and res["sent"] is False
++    assert "chat not found" in res["error"] and "123:secret" not in res["error"]
 +
 +
  if __name__ == "__main__":

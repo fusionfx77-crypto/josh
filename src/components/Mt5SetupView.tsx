@@ -17,7 +17,7 @@ const CHECKLIST_ITEMS = [
   {
     id: 'files',
     title: 'Place all 3 launch files in the same folder',
-    detail: 'Put apex_fx_improved.py, start_apex_mt5.bat, and your generated .env file together (e.g. Desktop\\APEX_FX).',
+    detail: 'Put apex_fx_improved.py, start_apex_mt5.bat, and your existing .env file together (e.g. Desktop\\APEX_FX). Keep your existing .env so Telegram tokens stay intact.',
   },
   {
     id: 'offset',
@@ -154,6 +154,7 @@ export function Mt5SetupView() {
     '# Optional Telegram alerts (keep private):',
     'TELEGRAM_BOT_TOKEN=',
     'TELEGRAM_CHAT_ID=',
+    'TELEGRAM_STARTUP_PING=1',
     'CALENDAR_URL=https://nfs.faireconomy.media/ff_calendar_thisweek.json',
     'HOST=127.0.0.1',
     `PORT=${port}`,
@@ -474,9 +475,9 @@ export function Mt5SetupView() {
             </p>
           </div>
           <div className="p-3.5 rounded-md bg-[#0b0e13] border border-[#1f2633] space-y-1">
-            <div className="font-medium text-slate-200">3. Verify delivery</div>
+            <div className="font-medium text-slate-200">3. Auto-tested on launch</div>
             <p className="text-slate-400 leading-relaxed">
-              Click <span className="font-mono text-slate-200">Test alert</span> in the live APEX dashboard (calls <span className="font-mono text-slate-200">POST /api/notify/test</span>) or query <span className="font-mono text-slate-200">GET /api/latest-signal</span> anytime.
+              Keep your existing <span className="font-mono text-slate-200">.env</span> next to <span className="font-mono text-slate-200">apex_fx_improved.py</span> — startup sends one Telegram ping (set <span className="font-mono text-slate-200">TELEGRAM_STARTUP_PING=0</span> to mute) and shows exact API error details if anything fails. You can also click <span className="font-mono text-slate-200">Test alert</span> anytime.
             </p>
           </div>
         </div>

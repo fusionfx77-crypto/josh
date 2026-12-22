@@ -19,13 +19,13 @@ export interface AuditFinding {
 
 export const PATCH_METRICS = {
   originalLines: 3558,
-  improvedLines: 4069,
-  linesAdded: 690,
-  linesRemoved: 179,
-  diffHunks: 47,
-  diffLines: 1303,
-  runtimeChecksPassed: 16,
-  newRegressionTests: 13,
+  improvedLines: 4120,
+  linesAdded: 749,
+  linesRemoved: 187,
+  diffHunks: 48,
+  diffLines: 1377,
+  runtimeChecksPassed: 20,
+  newRegressionTests: 15,
 };
 
 export const MODULES = [
