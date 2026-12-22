@@ -1,0 +1,6 @@
+{
+  "name": "APEX FX Debug & Audit Workbench",
+  "description": "Full diagnostic audit, interactive verification lab, side-by-side patch inspector, and improved single-file release for APEX FX Intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
