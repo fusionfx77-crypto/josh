@@ -2074,9 +2074,11 @@ class Notifier:
     def __init__(self, token: str = "", chat_id: str = "", client=None):
         self.token, self.chat_id, self._client = token, chat_id, client
 
-    def telegram(self, text: str) -> bool:
-        if not (self.token and self.chat_id and text):
-            return False
+    def telegram_result(self, text: str) -> dict:
+        if not (self.token and self.chat_id):
+            return {"configured": False, "sent": False, "error": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env"}
+        if not text:
+            return {"configured": True, "sent": False, "error": "empty message"}
         try:
             import httpx
             url = f"https://api.telegram.org/bot{self.token}/sendMessage"
@@ -2086,16 +2088,28 @@ class Notifier:
             else:
                 with httpx.Client(timeout=10) as client:
                     r = client.post(url, json=payload)
-            return r.status_code == 200
+            if r.status_code == 200:
+                return {"configured": True, "sent": True, "error": ""}
+            return {"configured": True, "sent": False, "error": f"Telegram HTTP {r.status_code}"}
         except Exception as exc:
             log.warning("telegram failed: %s", type(exc).__name__)     # never log the token
-            return False
+            return {"configured": True, "sent": False, "error": type(exc).__name__}
+
+    def telegram(self, text: str) -> bool:
+        return bool(self.telegram_result(text)["sent"])
 
     @staticmethod
     def signal_text(s: dict) -> str:
-        return (f"NEW SIGNAL {s['symbol']} {s['direction'].upper()} ({s['timeframe']}, {s['strategy']})\n"
-                f"Entry {s['entry']} | SL {s['sl']} | TP1 {s['tp1']} TP2 {s['tp2']} TP3 {s['tp3']}\n"
-                f"RR 1:{s['rr']:.2f} | confidence {s['confidence']:.0f}/100 (score, not a win probability)")
+        action = s["direction"].upper()
+        risk = s.get("risk") or {}
+        lot_line = f"\nSuggested size: {risk['lots']} lots (${risk['risk_amount']} risk)" if risk.get("lots") else ""
+        return (f"NEW SIGNAL {s['symbol']} {action} ({s['timeframe']}, {s['strategy']})\n"
+                f"Action: {action} {s['symbol']}\n"
+                f"Entry: {s['entry']}\n"
+                f"Stop Loss: {s['sl']}\n"
+                f"TP1: {s['tp1']} | TP2: {s['tp2']} | TP3: {s['tp3']}\n"
+                f"RR 1:{s['rr']:.2f} | confidence {s['confidence']:.0f}/100 (score, not a win probability)"
+                f"{lot_line}")
 
     @staticmethod
     def status_text(s: dict, status: str, price: float, note: str) -> str:
@@ -2461,6 +2475,28 @@ def create_app(cfg: Config, db: Database, engine: Engine, start_engine: bool = T
         need(x_api_key)
         return jsonable(await asyncio.to_thread(engine.preflight))
 
+    @app.get("/api/latest-signal")
+    async def latest_signal(x_api_key: str = Header(default="")):
+        need(x_api_key)
+        rows = db.list_signals(open_only=True, limit=1)
+        if not rows:
+            return jsonable({"status": "NO TRADE", "signal": None, "message": "No active BUY/SELL signal right now."})
+        s = rows[0]
+        return jsonable({
+            "status": "SIGNAL",
+            "message": f"{s['direction'].upper()} {s['symbol']} @ {s['entry']} | SL {s['sl']} | TP1 {s['tp1']}",
+            "signal": {k: v for k, v in s.items() if k not in ("professional", "quick")},
+        })
+
+    @app.post("/api/notify/test")
+    async def notify_test(x_api_key: str = Header(default="")):
+        need(x_api_key)
+        msg = ("APEX FX TEST ALERT (not a live trade signal)\n"
+               "Telegram and dashboard signal notifications are wired correctly.")
+        res = await asyncio.to_thread(engine.notifier.telegram_result, msg)
+        await hub.broadcast({"type": "test_alert", "message": "Test alert delivered to dashboard."})
+        return jsonable(res)
+
     @app.get("/api/account")
     async def account(x_api_key: str = Header(default="")):
         need(x_api_key)
@@ -2615,21 +2651,30 @@ th{color:#8b95a5;font-weight:500;text-align:left;padding:.55rem .65rem;font-size
 <main class="flex-1 p-4 md:p-6 min-w-0"><div class="flex flex-wrap gap-2 items-center mb-5"><span id="conn" class="px-2 py-1 rounded text-xs bg-slate-800">MT5: ...</span>
 <span id="cal" class="px-2 py-1 rounded text-xs bg-slate-800">Calendar: ...</span>
 <span id="wsstat" class="text-xs text-slate-500">Stream: idle</span>
-<button id="notifbtn" class="ml-auto text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">Enable alerts</button>
+<button id="soundbtn" class="ml-auto text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">Sound: on</button>
+<button id="testbtn" class="text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">Test alert</button>
+<button id="notifbtn" class="text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">Desktop alerts</button>
 <button id="keybtn" class="text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">API key</button></div>
+<div id="toasts" class="space-y-2 mb-4"></div>
 <div id="view"></div></main></div>
 <div id="modal" class="hidden fixed inset-0 bg-black/75 z-50 p-4 overflow-auto"><div class="card max-w-4xl mx-auto p-4"><div class="flex flex-wrap gap-2 mb-3"><button class="tab px-3 py-1 rounded bg-slate-700 text-xs" data-t="quick">Quick analysis</button><button class="tab px-3 py-1 rounded bg-slate-800 text-xs" data-t="professional">Professional</button><button class="tab px-3 py-1 rounded bg-slate-800 text-xs" data-t="events">Lifecycle</button><button class="tab px-3 py-1 rounded bg-slate-800 text-xs" data-t="evidence">Evidence JSON</button><button id="mx" class="ml-auto px-3 py-1 text-xs border border-slate-700 rounded hover:bg-slate-800">Close</button></div><pre id="mbody" class="text-slate-200 max-h-[75vh] overflow-auto"></pre></div></div>
 <div id="keymodal" class="hidden fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4"><form id="keyform" class="card p-5 w-full max-w-sm space-y-3"><div class="text-base font-semibold">Enter APEX API Key</div><p class="text-xs text-slate-400">Stored in this browser as <code>apexKey</code> and sent via the <code>X-API-Key</code> header.</p><input id="keyinput" type="password" autocomplete="off" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-sm" placeholder="API_KEY from .env"><div class="flex gap-2 justify-end"><button type="button" id="keycancel" class="px-3 py-1.5 text-xs border border-slate-700 rounded">Cancel</button><button type="submit" class="px-3 py-1.5 text-xs bg-emerald-700 text-white rounded">Save & connect</button></div></form></div>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 (()=>{const q=new URLSearchParams(location.search).get('k');if(q){localStorage.setItem('apexKey',q);history.replaceState(null,'',location.pathname+location.hash)}})();
-const S={key:localStorage.getItem('apexKey')||'',page:(location.hash||'#overview').slice(1),settings:null,chart:null,ro:null,sig:null,ws:null,wsRetry:0,wsTimer:null,renderSeq:0,cat:'',xtf:'M5'};
+const S={key:localStorage.getItem('apexKey')||'',page:(location.hash||'#overview').slice(1),settings:null,chart:null,ro:null,sig:null,ws:null,wsRetry:0,wsTimer:null,renderSeq:0,cat:'',xtf:'M5',sound:localStorage.getItem('apexSound')!=='off'};
 const PAGES=[['overview','Overview'],['signals','Live signals'],['scanner','Market scanner'],['xauusd','XAUUSD terminal'],['history','Signal history'],['backtest','Backtest & risk'],['settings','Settings']];
 function destroyChart(){if(S.ro){S.ro.disconnect();S.ro=null}if(S.chart){S.chart.remove();S.chart=null}}
 function askKey(){$('#keyinput').value=S.key;$('#keymodal').classList.remove('hidden');setTimeout(()=>$('#keyinput').focus(),30)}
 $('#keycancel').onclick=()=>$('#keymodal').classList.add('hidden');
 $('#keyform').onsubmit=e=>{e.preventDefault();S.key=$('#keyinput').value.trim();localStorage.setItem('apexKey',S.key);$('#keymodal').classList.add('hidden');S.wsRetry=0;connect();go()};
 $('#keybtn').onclick=askKey;
+function playChime(){if(!S.sound)return;try{const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;const ctx=new AC();[523.25,659.25].forEach((freq,i)=>{const o=ctx.createOscillator(),g=ctx.createGain();o.type='sine';o.frequency.value=freq;g.gain.setValueAtTime(0.08,ctx.currentTime+i*0.14);g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+i*0.14+0.3);o.connect(g);g.connect(ctx.destination);o.start(ctx.currentTime+i*0.14);o.stop(ctx.currentTime+i*0.14+0.32)})}catch{}}
+function showToast(title,body,cls,sigId){const box=$('#toasts');if(!box)return;const d=document.createElement('div');d.className='card p-3 flex flex-wrap items-center justify-between gap-2 text-xs '+cls;const left=document.createElement('div');left.innerHTML='<b>'+esc(title)+'</b> <span class="text-slate-300 ml-1">'+esc(body)+'</span>';const right=document.createElement('div');right.className='flex gap-2';if(sigId){const b=document.createElement('button');b.className='px-2 py-1 rounded bg-emerald-800 text-white';b.textContent='WHY?';b.dataset.showId=sigId;right.appendChild(b)}const x=document.createElement('button');x.className='px-2 py-1 rounded border border-slate-700';x.textContent='Dismiss';x.onclick=()=>d.remove();right.appendChild(x);d.appendChild(left);d.appendChild(right);box.prepend(d);setTimeout(()=>d.remove(),20000)}
+function updateSoundBtn(){$('#soundbtn').textContent='Sound: '+(S.sound?'on':'off')}
+updateSoundBtn();
+$('#soundbtn').onclick=()=>{S.sound=!S.sound;localStorage.setItem('apexSound',S.sound?'on':'off');updateSoundBtn();if(S.sound)playChime()};
+$('#testbtn').onclick=async()=>{playChime();try{const r=await api('/api/notify/test',{method:'POST'});showToast(r.sent?'TEST ALERT SENT (Telegram + Dashboard)':'DASHBOARD TEST ALERT ONLY',r.sent?'Telegram received your test signal.':(r.error||'Telegram not configured in .env.'),'border-emerald-700/70')}catch(e){showToast('TEST ALERT FAILED',e.message,'border-red-800/70')}};
 $('#notifbtn').onclick=()=>{if(window.Notification)Notification.requestPermission().then(p=>{$('#notifbtn').textContent='Alerts: '+p})};
 async function api(p,o={}){const hdr={'X-API-Key':S.key,...(o.headers||{})};if(o.body&&!hdr['Content-Type'])hdr['Content-Type']='application/json';const r=await fetch(p,{...o,headers:hdr});if(r.status===401){askKey();throw new Error('Unauthorised — enter your API key.')}if(!r.ok){let d='';try{const j=await r.json();d=j.detail||JSON.stringify(j)}catch{d=await r.text().catch(()=>'')}throw new Error(d||('HTTP '+r.status))}return r.json()}
 $('#nav').innerHTML=PAGES.map(([id,t])=>`<a href="#${id}" data-p="${id}">${t}</a>`).join('');
@@ -2646,7 +2691,7 @@ document.addEventListener('click',e=>{const btn=e.target.closest('[data-show-id]
 const sigTable=rows=>`<div class="card overflow-x-auto"><table class="w-full text-sm"><thead><tr><th>Pair<th>Dir<th>TF<th>Entry<th>SL<th>TP1<th>TP2<th>TP3<th>RR<th>Score<th>Status<th>Outcome R<th>Action</tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.symbol)}<td>${dirc(r.direction)}<td>${esc(r.timeframe)}<td>${fx(r.entry,5)}<td>${fx(r.sl,5)}<td>${fx(r.tp1,5)}<td>${fx(r.tp2,5)}<td>${fx(r.tp3,5)}<td>${fx(r.rr)}<td>${fx(r.confidence,0)}<td>${esc(r.status)}<td>${fx(r.outcome_r)}<td><button class="px-2 py-1 rounded bg-emerald-800 hover:bg-emerald-700 text-xs whitespace-nowrap" data-show-id="${esc(r.id)}">WHY THIS SIGNAL?</button></tr>`).join('')||'<tr><td colspan="13" class="text-slate-500 p-4">No signals. NO TRADE is a valid output.</td></tr>'}</tbody></table></div>`;
 const stat=(t,v)=>`<div class="card p-4"><div class="text-xs text-slate-500">${esc(t)}</div><div class="text-xl mt-1 font-medium tabular-nums">${v}</div></div>`;
 const V={
-async overview(seq){const o=await api('/api/overview');if(seq!==S.renderSeq)return;const s=o.stats.overall;$('#view').innerHTML=`<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">${stat('MT5 connection',esc(o.status.connection))}${stat('Instruments scanned',o.status.scanned+' / '+o.status.symbols)}${stat('Active signals',o.stats.active)}${stat('Signals today',o.signals_today)}
+async overview(seq){const [o,lat]=await Promise.all([api('/api/overview'),api('/api/latest-signal')]);if(seq!==S.renderSeq)return;const s=o.stats.overall;const callout=lat.signal?`<div class="card p-4 mb-4 flex flex-wrap items-center justify-between gap-3 border-emerald-700/60"><div><div class="text-xs text-slate-400">Latest active call</div><div class="text-lg font-semibold mt-0.5">${dirc(lat.signal.direction)} ${esc(lat.signal.symbol)} <span class="text-xs font-normal text-slate-400">(${esc(lat.signal.timeframe)} · ${esc(lat.signal.strategy)})</span></div><div class="text-xs text-slate-300 mt-1 tabular-nums">Entry ${fx(lat.signal.entry,5)} · SL ${fx(lat.signal.sl,5)} · TP1 ${fx(lat.signal.tp1,5)} · RR 1:${fx(lat.signal.rr)} · Score ${fx(lat.signal.confidence,0)}/100</div></div><button class="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-xs text-white" data-show-id="${esc(lat.signal.id)}">WHY THIS SIGNAL?</button></div>`:`<div class="card p-4 mb-4 text-xs text-slate-400">Current action: <b class="text-slate-200">NO TRADE</b> — waiting for a confirmed BUY or SELL setup that passes all risk gates.</div>`;$('#view').innerHTML=callout+`<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">${stat('MT5 connection',esc(o.status.connection))}${stat('Instruments scanned',o.status.scanned+' / '+o.status.symbols)}${stat('Active signals',o.stats.active)}${stat('Signals today',o.signals_today)}
 ${stat('Historical win rate',s.trades?pc(s.win_rate):'No closed signals')}${stat('Profit factor',s.profit_factor==null?'-':fx(s.profit_factor))}${stat('Avg planned R:R',s.trades?fx(s.avg_rr_planned):'-')}${stat('Max drawdown (R)',s.trades?fx(s.max_drawdown_r):'-')}${o.account.authorised&&o.account.available?stat('MT5 balance ('+esc(o.account.currency)+')',fx(o.account.balance))+stat('MT5 equity',fx(o.account.equity)):stat('Configured balance',fx(o.configured_balance))}${stat('Risk per trade',fx(o.risk_pct,2)+'%')}${stat('Closed signals',s.trades||0)}${stat('Calendar',esc(o.status.calendar))}</div>
 <p class="text-xs text-slate-500 mt-3">${esc(o.account.authorised?'Account figures come from MT5 (authorised in .env).':(o.account.note||''))} Statistics come only from this platform's recorded signals.</p>`},
 async signals(seq){const rows=await api('/api/signals');if(seq!==S.renderSeq)return;$('#view').innerHTML=sigTable(rows)},
@@ -2688,8 +2733,8 @@ function connect(){if(!S.key)return;if(S.wsTimer){clearTimeout(S.wsTimer);S.wsTi
 const ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws?key='+encodeURIComponent(S.key));S.ws=ws;
 ws.onopen=()=>{S.wsRetry=0;$('#wsstat').textContent='Stream: connected'};
 ws.onmessage=ev=>{const m=JSON.parse(ev.data);if(m.type==='connection')setConn(m);
-if(m.type==='signal'){const s=m.signal;if(window.Notification&&Notification.permission==='granted'&&(!S.settings||S.settings.notify.browser))new Notification(`${s.symbol} ${s.direction.toUpperCase()}`,{body:`Entry ${s.entry} SL ${s.sl} TP1 ${s.tp1}`});if(['signals','overview'].includes(S.page))go()}
-if(m.type==='status'){if(window.Notification&&Notification.permission==='granted')new Notification(`${m.symbol}: ${m.status}`,{body:m.note});if(['signals','history','overview'].includes(S.page))go()}
+if(m.type==='signal'){const s=m.signal;playChime();showToast(`${s.direction.toUpperCase()} ${s.symbol} (${s.timeframe})`,`Entry ${s.entry} · SL ${s.sl} · TP1 ${s.tp1} · Score ${fx(s.confidence,0)}`,s.direction==='buy'?'border-emerald-700/80':'border-red-700/80',s.id);if(window.Notification&&Notification.permission==='granted'&&(!S.settings||S.settings.notify.browser))new Notification(`${s.direction.toUpperCase()} ${s.symbol}`,{body:`Entry ${s.entry} SL ${s.sl} TP1 ${s.tp1}`});if(['signals','overview'].includes(S.page))go()}
+if(m.type==='status'){showToast(`${m.symbol}: ${m.status}`,m.note,'border-slate-700',m.id);if(window.Notification&&Notification.permission==='granted')new Notification(`${m.symbol}: ${m.status}`,{body:m.note});if(['signals','history','overview'].includes(S.page))go()}
 if(m.type==='scanner'&&S.page==='scanner')go()};
 ws.onclose=ev=>{if(ev.code===4401){$('#wsstat').textContent='Stream: auth failed';return}const wait=Math.min(30000,1500*Math.pow(2,S.wsRetry++));$('#wsstat').textContent='Stream: reconnecting in '+Math.round(wait/1000)+'s';S.wsTimer=setTimeout(connect,wait)}}
 if(!S.key)askKey();else{api('/api/status').then(setConn).catch(()=>{});go();connect();setInterval(()=>{if(S.key)api('/api/status').then(setConn).catch(()=>{});if(S.page==='xauusd'&&S.key)go()},20000)}
@@ -4007,6 +4052,17 @@ def test_engine_multi_symbol_probe_skips_stale_first_symbol():
     assert st == ConnectionState.LIVE and err == ""
     pf = eng.preflight()
     assert pf["mt5_connected"] is True and pf["symbols_selected"] == 2
+
+
+def test_notifier_telegram_result_and_clear_action_text():
+    res = Notifier("", "").telegram_result("hello")
+    assert res["configured"] is False and res["sent"] is False
+    txt = Notifier.signal_text({
+        "symbol": "EURUSD", "direction": "sell", "timeframe": "M15", "strategy": "fvg_retest",
+        "entry": 1.0842, "sl": 1.0865, "tp1": 1.0805, "tp2": 1.078, "tp3": 1.075,
+        "rr": 1.61, "confidence": 79, "risk": {"lots": 0.21, "risk_amount": 48.3},
+    })
+    assert "NEW SIGNAL EURUSD SELL" in txt and "Action: SELL EURUSD" in txt and "0.21 lots" in txt
 
 
 if __name__ == "__main__":

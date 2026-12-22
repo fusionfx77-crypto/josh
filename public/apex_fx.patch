@@ -578,17 +578,22 @@
          return self.status
  
      def blocked(self, core: str, utc_ts: float, pre_min: int, post_min: int) -> Optional[str]:
-@@ -1894,12 +2075,17 @@
+@@ -1893,23 +2074,42 @@
+     def __init__(self, token: str = "", chat_id: str = "", client=None):
          self.token, self.chat_id, self._client = token, chat_id, client
  
-     def telegram(self, text: str) -> bool:
--        if not (self.token and self.chat_id):
-+        if not (self.token and self.chat_id and text):
-             return False
+-    def telegram(self, text: str) -> bool:
++    def telegram_result(self, text: str) -> dict:
+         if not (self.token and self.chat_id):
+-            return False
++            return {"configured": False, "sent": False, "error": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env"}
++        if not text:
++            return {"configured": True, "sent": False, "error": "empty message"}
          try:
              import httpx
 -            client = self._client or httpx.Client(timeout=10)
 -            r = client.post(f"https://api.telegram.org/bot{self.token}/sendMessage", json={"chat_id": self.chat_id, "text": text})
+-            return r.status_code == 200
 +            url = f"https://api.telegram.org/bot{self.token}/sendMessage"
 +            payload = {"chat_id": self.chat_id, "text": text[:4096]}
 +            if self._client is not None:
@@ -596,10 +601,36 @@
 +            else:
 +                with httpx.Client(timeout=10) as client:
 +                    r = client.post(url, json=payload)
-             return r.status_code == 200
++            if r.status_code == 200:
++                return {"configured": True, "sent": True, "error": ""}
++            return {"configured": True, "sent": False, "error": f"Telegram HTTP {r.status_code}"}
          except Exception as exc:
              log.warning("telegram failed: %s", type(exc).__name__)     # never log the token
-@@ -1941,18 +2127,32 @@
+-            return False
++            return {"configured": True, "sent": False, "error": type(exc).__name__}
++
++    def telegram(self, text: str) -> bool:
++        return bool(self.telegram_result(text)["sent"])
+ 
+     @staticmethod
+     def signal_text(s: dict) -> str:
+-        return (f"NEW SIGNAL {s['symbol']} {s['direction'].upper()} ({s['timeframe']}, {s['strategy']})\n"
+-                f"Entry {s['entry']} | SL {s['sl']} | TP1 {s['tp1']} TP2 {s['tp2']} TP3 {s['tp3']}\n"
+-                f"RR 1:{s['rr']:.2f} | confidence {s['confidence']:.0f}/100 (score, not a win probability)")
++        action = s["direction"].upper()
++        risk = s.get("risk") or {}
++        lot_line = f"\nSuggested size: {risk['lots']} lots (${risk['risk_amount']} risk)" if risk.get("lots") else ""
++        return (f"NEW SIGNAL {s['symbol']} {action} ({s['timeframe']}, {s['strategy']})\n"
++                f"Action: {action} {s['symbol']}\n"
++                f"Entry: {s['entry']}\n"
++                f"Stop Loss: {s['sl']}\n"
++                f"TP1: {s['tp1']} | TP2: {s['tp2']} | TP3: {s['tp3']}\n"
++                f"RR 1:{s['rr']:.2f} | confidence {s['confidence']:.0f}/100 (score, not a win probability)"
++                f"{lot_line}")
+ 
+     @staticmethod
+     def status_text(s: dict, status: str, price: float, note: str) -> str:
+@@ -1941,18 +2141,32 @@
                  log.exception("emit failed")
  
      def discover(self, settings: dict) -> None:
@@ -635,7 +666,7 @@
              if t:
                  ticks.append(t.time)
          found = detect_server_offset(ticks, time.time())
-@@ -1960,6 +2160,46 @@
+@@ -1960,6 +2174,46 @@
              self.offset = found; self.db.meta_set("server_offset", found)
          elif self.offset is None:
              self.offset = self.db.meta_get("server_offset")
@@ -682,7 +713,7 @@
  
      def account(self) -> dict:
          """MT5 balance/equity, only when the user authorised it (MT5_SHARE_ACCOUNT=1). Login/server are never exposed."""
-@@ -1987,7 +2227,7 @@
+@@ -1987,7 +2241,7 @@
          for sig in self.db.open_signals():
              try:
                  df = md.closed_candles(sig["symbol"], sig["timeframe"], 300)
@@ -691,7 +722,7 @@
                  log.warning("tracking %s: %s", sig["symbol"], exc); continue
              new = df[df["time"] > (sig["last_check_ts"] or sig["trigger_ts"])]
              if new.empty:
-@@ -2006,12 +2246,10 @@
+@@ -2006,12 +2260,10 @@
          if not self.symbols or time.time() - self._disc_at > 3600:
              self.discover(settings)
          self.resolve_offset()
@@ -705,7 +736,7 @@
          self._emit("connection", **self.status())
          if self.state != ConnectionState.LIVE:
              return
-@@ -2037,9 +2275,10 @@
+@@ -2037,9 +2289,10 @@
                  news = {"status": self.calendar.status,
                          "blocked": self.calendar.blocked(core_name(sym), utc_ts, settings["news_pre_min"], settings["news_post_min"])}
                  res = analyze_symbol(sym, cat, spec, candles, tick.ask - tick.bid, tick.time, self.offset, settings, news,
@@ -718,7 +749,7 @@
                  if res.signal and self.db.save_signal(res.signal):
                      open_sigs.append(res.signal)
                      self._emit("signal", signal={k: v for k, v in res.signal.items() if k != "evidence"})
-@@ -2074,8 +2313,17 @@
+@@ -2074,8 +2327,17 @@
      FastAPI = None
  
  
@@ -737,7 +768,7 @@
      bad = [k for k in patch if k not in DEFAULT_SETTINGS]
      if bad:
          raise ValueError(f"unknown settings: {bad}")
-@@ -2085,8 +2333,8 @@
+@@ -2085,8 +2347,8 @@
      for k, (lo, hi) in num.items():
          if k in patch:
              v = patch[k]
@@ -748,7 +779,7 @@
      if "sessions" in patch and (not isinstance(patch["sessions"], list) or not set(patch["sessions"]) <= set(SESSIONS_UTC)):
          raise ValueError(f"sessions must be a subset of {list(SESSIONS_UTC)}")
      if "news_unavailable" in patch and patch["news_unavailable"] not in ("warn", "block"):
-@@ -2095,9 +2343,7 @@
+@@ -2095,9 +2357,7 @@
          if k in patch and (not isinstance(patch[k], dict) or not set(patch[k]) <= keys or not all(isinstance(x, bool) for x in patch[k].values())):
              raise ValueError(f"{k} must map {sorted(keys)} to booleans")
      if "weights" in patch:
@@ -759,7 +790,7 @@
      if "strategies_enabled" in patch:
          se = patch["strategies_enabled"]
          if not isinstance(se, dict) or not set(se) <= set(ALL_STRATEGIES) or not all(isinstance(x, bool) for x in se.values()):
-@@ -2112,21 +2358,34 @@
+@@ -2112,21 +2372,34 @@
              raise ValueError(f"strategy_params keys must be within {sorted(ranges)}")
          for k, v in spp.items():
              lo, hi = ranges[k]
@@ -804,7 +835,7 @@
  
  
  class _Hub:
-@@ -2165,6 +2424,16 @@
+@@ -2165,6 +2438,16 @@
  
      app = FastAPI(title="APEX FX Intelligence", lifespan=lifespan)
  
@@ -821,7 +852,7 @@
      def ok(key: str) -> bool:
          return cfg.env == "dev" and not cfg.api_key or (bool(cfg.api_key) and hmac.compare_digest(key or "", cfg.api_key))
  
-@@ -2187,6 +2456,11 @@
+@@ -2187,6 +2470,33 @@
          need(x_api_key)
          return jsonable(engine.status())
  
@@ -830,10 +861,32 @@
 +        need(x_api_key)
 +        return jsonable(await asyncio.to_thread(engine.preflight))
 +
++    @app.get("/api/latest-signal")
++    async def latest_signal(x_api_key: str = Header(default="")):
++        need(x_api_key)
++        rows = db.list_signals(open_only=True, limit=1)
++        if not rows:
++            return jsonable({"status": "NO TRADE", "signal": None, "message": "No active BUY/SELL signal right now."})
++        s = rows[0]
++        return jsonable({
++            "status": "SIGNAL",
++            "message": f"{s['direction'].upper()} {s['symbol']} @ {s['entry']} | SL {s['sl']} | TP1 {s['tp1']}",
++            "signal": {k: v for k, v in s.items() if k not in ("professional", "quick")},
++        })
++
++    @app.post("/api/notify/test")
++    async def notify_test(x_api_key: str = Header(default="")):
++        need(x_api_key)
++        msg = ("APEX FX TEST ALERT (not a live trade signal)\n"
++               "Telegram and dashboard signal notifications are wired correctly.")
++        res = await asyncio.to_thread(engine.notifier.telegram_result, msg)
++        await hub.broadcast({"type": "test_alert", "message": "Test alert delivered to dashboard."})
++        return jsonable(res)
++
      @app.get("/api/account")
      async def account(x_api_key: str = Header(default="")):
          need(x_api_key)
-@@ -2196,8 +2470,9 @@
+@@ -2196,8 +2506,9 @@
      async def overview(x_api_key: str = Header(default="")):
          need(x_api_key)
          st, s = engine.status(), db.get_settings()
@@ -845,7 +898,7 @@
          return jsonable({"status": st, "stats": db_stats(db), "signals_today": gen_today,
                           "configured_balance": s["balance"], "risk_pct": s["risk_pct"],
                           "account": engine.account()})
-@@ -2229,12 +2504,15 @@
+@@ -2229,12 +2540,15 @@
          sigs = [r for r in db.list_signals(open_only=True) if r["category"] == "gold"]
          return jsonable({"symbol": sym, "row": engine.rows.get(sym), "levels": engine.levels.get(sym), "signals": sigs})
  
@@ -863,7 +916,7 @@
          return jsonable(df.tail(300)[["time", "open", "high", "low", "close"]].to_dict("records"))
  
      @app.get("/api/settings")
-@@ -2246,7 +2524,11 @@
+@@ -2246,7 +2560,11 @@
      async def put_settings(request: Request, x_api_key: str = Header(default="")):
          need(x_api_key)
          try:
@@ -876,7 +929,7 @@
          except (ValueError, TypeError) as exc:
              raise HTTPException(422, str(exc))
          return jsonable(db.set_settings(patch))
-@@ -2254,23 +2536,45 @@
+@@ -2254,23 +2572,45 @@
      @app.get("/api/risk/size")
      async def risk_size(symbol: str, entry: float, sl: float, x_api_key: str = Header(default="")):
          need(x_api_key)
@@ -931,7 +984,7 @@
          res.pop("trades", None)
          return jsonable(res)
  
-@@ -2300,71 +2604,95 @@
+@@ -2300,71 +2640,104 @@
  <title>APEX FX Intelligence</title>
  <script src="https://cdn.tailwindcss.com"></script>
  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
@@ -954,8 +1007,11 @@
 +<main class="flex-1 p-4 md:p-6 min-w-0"><div class="flex flex-wrap gap-2 items-center mb-5"><span id="conn" class="px-2 py-1 rounded text-xs bg-slate-800">MT5: ...</span>
 +<span id="cal" class="px-2 py-1 rounded text-xs bg-slate-800">Calendar: ...</span>
 +<span id="wsstat" class="text-xs text-slate-500">Stream: idle</span>
-+<button id="notifbtn" class="ml-auto text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">Enable alerts</button>
++<button id="soundbtn" class="ml-auto text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">Sound: on</button>
++<button id="testbtn" class="text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">Test alert</button>
++<button id="notifbtn" class="text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">Desktop alerts</button>
 +<button id="keybtn" class="text-xs px-2.5 py-1 rounded border border-slate-700 hover:bg-slate-800">API key</button></div>
++<div id="toasts" class="space-y-2 mb-4"></div>
  <div id="view"></div></main></div>
 -<div id="modal" class="hidden fixed inset-0 bg-black/70 z-50 p-4 overflow-auto"><div class="card max-w-4xl mx-auto p-4"><div class="flex gap-2 mb-3"><button class="tab px-3 py-1 rounded bg-zinc-700 text-sm" data-t="quick">Quick analysis</button><button class="tab px-3 py-1 rounded bg-zinc-800 text-sm" data-t="professional">Professional analysis</button><button id="mx" class="ml-auto px-3 py-1 text-sm">Close</button></div><pre id="mbody"></pre></div></div>
 +<div id="modal" class="hidden fixed inset-0 bg-black/75 z-50 p-4 overflow-auto"><div class="card max-w-4xl mx-auto p-4"><div class="flex flex-wrap gap-2 mb-3"><button class="tab px-3 py-1 rounded bg-slate-700 text-xs" data-t="quick">Quick analysis</button><button class="tab px-3 py-1 rounded bg-slate-800 text-xs" data-t="professional">Professional</button><button class="tab px-3 py-1 rounded bg-slate-800 text-xs" data-t="events">Lifecycle</button><button class="tab px-3 py-1 rounded bg-slate-800 text-xs" data-t="evidence">Evidence JSON</button><button id="mx" class="ml-auto px-3 py-1 text-xs border border-slate-700 rounded hover:bg-slate-800">Close</button></div><pre id="mbody" class="text-slate-200 max-h-[75vh] overflow-auto"></pre></div></div>
@@ -967,13 +1023,19 @@
 -const PAGES=[['overview','Overview'],['signals','Live signals'],['scanner','Market scanner'],['xauusd','XAUUSD terminal'],['history','Signal history'],['settings','Settings']];
 -async function api(p,o={}){const r=await fetch(p,{...o,headers:{'X-API-Key':S.key,'Content-Type':'application/json'}});if(r.status===401){askKey();throw new Error('unauthorised')}if(!r.ok){throw new Error((await r.json().catch(()=>({}))).detail||r.status)}return r.json()}
 -function askKey(){const k=prompt('Enter API key (set as API_KEY in the backend environment)');if(k!==null){S.key=k;localStorage.setItem('apexKey',k);location.reload()}}
-+const S={key:localStorage.getItem('apexKey')||'',page:(location.hash||'#overview').slice(1),settings:null,chart:null,ro:null,sig:null,ws:null,wsRetry:0,wsTimer:null,renderSeq:0,cat:'',xtf:'M5'};
++const S={key:localStorage.getItem('apexKey')||'',page:(location.hash||'#overview').slice(1),settings:null,chart:null,ro:null,sig:null,ws:null,wsRetry:0,wsTimer:null,renderSeq:0,cat:'',xtf:'M5',sound:localStorage.getItem('apexSound')!=='off'};
 +const PAGES=[['overview','Overview'],['signals','Live signals'],['scanner','Market scanner'],['xauusd','XAUUSD terminal'],['history','Signal history'],['backtest','Backtest & risk'],['settings','Settings']];
 +function destroyChart(){if(S.ro){S.ro.disconnect();S.ro=null}if(S.chart){S.chart.remove();S.chart=null}}
 +function askKey(){$('#keyinput').value=S.key;$('#keymodal').classList.remove('hidden');setTimeout(()=>$('#keyinput').focus(),30)}
 +$('#keycancel').onclick=()=>$('#keymodal').classList.add('hidden');
 +$('#keyform').onsubmit=e=>{e.preventDefault();S.key=$('#keyinput').value.trim();localStorage.setItem('apexKey',S.key);$('#keymodal').classList.add('hidden');S.wsRetry=0;connect();go()};
  $('#keybtn').onclick=askKey;
++function playChime(){if(!S.sound)return;try{const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;const ctx=new AC();[523.25,659.25].forEach((freq,i)=>{const o=ctx.createOscillator(),g=ctx.createGain();o.type='sine';o.frequency.value=freq;g.gain.setValueAtTime(0.08,ctx.currentTime+i*0.14);g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+i*0.14+0.3);o.connect(g);g.connect(ctx.destination);o.start(ctx.currentTime+i*0.14);o.stop(ctx.currentTime+i*0.14+0.32)})}catch{}}
++function showToast(title,body,cls,sigId){const box=$('#toasts');if(!box)return;const d=document.createElement('div');d.className='card p-3 flex flex-wrap items-center justify-between gap-2 text-xs '+cls;const left=document.createElement('div');left.innerHTML='<b>'+esc(title)+'</b> <span class="text-slate-300 ml-1">'+esc(body)+'</span>';const right=document.createElement('div');right.className='flex gap-2';if(sigId){const b=document.createElement('button');b.className='px-2 py-1 rounded bg-emerald-800 text-white';b.textContent='WHY?';b.dataset.showId=sigId;right.appendChild(b)}const x=document.createElement('button');x.className='px-2 py-1 rounded border border-slate-700';x.textContent='Dismiss';x.onclick=()=>d.remove();right.appendChild(x);d.appendChild(left);d.appendChild(right);box.prepend(d);setTimeout(()=>d.remove(),20000)}
++function updateSoundBtn(){$('#soundbtn').textContent='Sound: '+(S.sound?'on':'off')}
++updateSoundBtn();
++$('#soundbtn').onclick=()=>{S.sound=!S.sound;localStorage.setItem('apexSound',S.sound?'on':'off');updateSoundBtn();if(S.sound)playChime()};
++$('#testbtn').onclick=async()=>{playChime();try{const r=await api('/api/notify/test',{method:'POST'});showToast(r.sent?'TEST ALERT SENT (Telegram + Dashboard)':'DASHBOARD TEST ALERT ONLY',r.sent?'Telegram received your test signal.':(r.error||'Telegram not configured in .env.'),'border-emerald-700/70')}catch(e){showToast('TEST ALERT FAILED',e.message,'border-red-800/70')}};
 +$('#notifbtn').onclick=()=>{if(window.Notification)Notification.requestPermission().then(p=>{$('#notifbtn').textContent='Alerts: '+p})};
 +async function api(p,o={}){const hdr={'X-API-Key':S.key,...(o.headers||{})};if(o.body&&!hdr['Content-Type'])hdr['Content-Type']='application/json';const r=await fetch(p,{...o,headers:hdr});if(r.status===401){askKey();throw new Error('Unauthorised — enter your API key.')}if(!r.ok){let d='';try{const j=await r.json();d=j.detail||JSON.stringify(j)}catch{d=await r.text().catch(()=>'')}throw new Error(d||('HTTP '+r.status))}return r.json()}
  $('#nav').innerHTML=PAGES.map(([id,t])=>`<a href="#${id}" data-p="${id}">${t}</a>`).join('');
@@ -1014,7 +1076,7 @@
 -Object.entries((g.levels||{}).previous||{}).forEach(([k,v])=>ser.createPriceLine({price:v,color:'#8b95a1',lineStyle:2,title:k}));
 -const z=((g.levels||{}).tf||{})[r.exec_tf||'M5'];(z?z.zones:[]).slice(-4).forEach(q=>{[q.low,q.high].forEach(p=>ser.createPriceLine({price:p,color:q.direction==='bullish'?'#2ecc71':'#e74c3c',lineStyle:1,lineWidth:1,title:q.kind}))});S.chart.timeScale().fitContent()},
 -async history(){const [rows,o]=await Promise.all([api('/api/signals?history=true'),api('/api/overview')]);const tb=(t,d)=>`<div class="card p-3 overflow-x-auto"><h3 class="text-sm text-zinc-400 mb-2">${t}</h3><table class="w-full text-xs"><tr><th>Name<th>Trades<th>Win rate<th>PF<th>Expectancy R</tr>${Object.entries(d).map(([k,m])=>`<tr><td>${esc(k)}<td>${m.trades}<td>${pc(m.win_rate)}<td>${m.profit_factor==null?'-':fx(m.profit_factor)}<td>${fx(m.expectancy_r)}</tr>`).join('')||'<tr><td colspan=5 class="text-zinc-500">no closed signals</td></tr>'}</table></div>`;
-+async overview(seq){const o=await api('/api/overview');if(seq!==S.renderSeq)return;const s=o.stats.overall;$('#view').innerHTML=`<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">${stat('MT5 connection',esc(o.status.connection))}${stat('Instruments scanned',o.status.scanned+' / '+o.status.symbols)}${stat('Active signals',o.stats.active)}${stat('Signals today',o.signals_today)}
++async overview(seq){const [o,lat]=await Promise.all([api('/api/overview'),api('/api/latest-signal')]);if(seq!==S.renderSeq)return;const s=o.stats.overall;const callout=lat.signal?`<div class="card p-4 mb-4 flex flex-wrap items-center justify-between gap-3 border-emerald-700/60"><div><div class="text-xs text-slate-400">Latest active call</div><div class="text-lg font-semibold mt-0.5">${dirc(lat.signal.direction)} ${esc(lat.signal.symbol)} <span class="text-xs font-normal text-slate-400">(${esc(lat.signal.timeframe)} · ${esc(lat.signal.strategy)})</span></div><div class="text-xs text-slate-300 mt-1 tabular-nums">Entry ${fx(lat.signal.entry,5)} · SL ${fx(lat.signal.sl,5)} · TP1 ${fx(lat.signal.tp1,5)} · RR 1:${fx(lat.signal.rr)} · Score ${fx(lat.signal.confidence,0)}/100</div></div><button class="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-xs text-white" data-show-id="${esc(lat.signal.id)}">WHY THIS SIGNAL?</button></div>`:`<div class="card p-4 mb-4 text-xs text-slate-400">Current action: <b class="text-slate-200">NO TRADE</b> — waiting for a confirmed BUY or SELL setup that passes all risk gates.</div>`;$('#view').innerHTML=callout+`<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">${stat('MT5 connection',esc(o.status.connection))}${stat('Instruments scanned',o.status.scanned+' / '+o.status.symbols)}${stat('Active signals',o.stats.active)}${stat('Signals today',o.signals_today)}
 +${stat('Historical win rate',s.trades?pc(s.win_rate):'No closed signals')}${stat('Profit factor',s.profit_factor==null?'-':fx(s.profit_factor))}${stat('Avg planned R:R',s.trades?fx(s.avg_rr_planned):'-')}${stat('Max drawdown (R)',s.trades?fx(s.max_drawdown_r):'-')}${o.account.authorised&&o.account.available?stat('MT5 balance ('+esc(o.account.currency)+')',fx(o.account.balance))+stat('MT5 equity',fx(o.account.equity)):stat('Configured balance',fx(o.configured_balance))}${stat('Risk per trade',fx(o.risk_pct,2)+'%')}${stat('Closed signals',s.trades||0)}${stat('Calendar',esc(o.status.calendar))}</div>
 +<p class="text-xs text-slate-500 mt-3">${esc(o.account.authorised?'Account figures come from MT5 (authorised in .env).':(o.account.note||''))} Statistics come only from this platform's recorded signals.</p>`},
 +async signals(seq){const rows=await api('/api/signals');if(seq!==S.renderSeq)return;$('#view').innerHTML=sigTable(rows)},
@@ -1065,18 +1127,20 @@
 +const ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws?key='+encodeURIComponent(S.key));S.ws=ws;
 +ws.onopen=()=>{S.wsRetry=0;$('#wsstat').textContent='Stream: connected'};
  ws.onmessage=ev=>{const m=JSON.parse(ev.data);if(m.type==='connection')setConn(m);
- if(m.type==='signal'){const s=m.signal;if(window.Notification&&Notification.permission==='granted'&&(!S.settings||S.settings.notify.browser))new Notification(`${s.symbol} ${s.direction.toUpperCase()}`,{body:`Entry ${s.entry} SL ${s.sl} TP1 ${s.tp1}`});if(['signals','overview'].includes(S.page))go()}
- if(m.type==='status'){if(window.Notification&&Notification.permission==='granted')new Notification(`${m.symbol}: ${m.status}`,{body:m.note});if(['signals','history','overview'].includes(S.page))go()}
+-if(m.type==='signal'){const s=m.signal;if(window.Notification&&Notification.permission==='granted'&&(!S.settings||S.settings.notify.browser))new Notification(`${s.symbol} ${s.direction.toUpperCase()}`,{body:`Entry ${s.entry} SL ${s.sl} TP1 ${s.tp1}`});if(['signals','overview'].includes(S.page))go()}
+-if(m.type==='status'){if(window.Notification&&Notification.permission==='granted')new Notification(`${m.symbol}: ${m.status}`,{body:m.note});if(['signals','history','overview'].includes(S.page))go()}
 -if(m.type==='scanner'&&S.page==='scanner')go()};ws.onclose=()=>setTimeout(connect,3000)}
 -if(window.Notification&&Notification.permission==='default')Notification.requestPermission();
 -if(!S.key)askKey();else{api('/api/status').then(setConn).catch(()=>{});go();connect();setInterval(()=>{api('/api/status').then(setConn).catch(()=>{});if(S.page==='xauusd')go()},20000)}
++if(m.type==='signal'){const s=m.signal;playChime();showToast(`${s.direction.toUpperCase()} ${s.symbol} (${s.timeframe})`,`Entry ${s.entry} · SL ${s.sl} · TP1 ${s.tp1} · Score ${fx(s.confidence,0)}`,s.direction==='buy'?'border-emerald-700/80':'border-red-700/80',s.id);if(window.Notification&&Notification.permission==='granted'&&(!S.settings||S.settings.notify.browser))new Notification(`${s.direction.toUpperCase()} ${s.symbol}`,{body:`Entry ${s.entry} SL ${s.sl} TP1 ${s.tp1}`});if(['signals','overview'].includes(S.page))go()}
++if(m.type==='status'){showToast(`${m.symbol}: ${m.status}`,m.note,'border-slate-700',m.id);if(window.Notification&&Notification.permission==='granted')new Notification(`${m.symbol}: ${m.status}`,{body:m.note});if(['signals','history','overview'].includes(S.page))go()}
 +if(m.type==='scanner'&&S.page==='scanner')go()};
 +ws.onclose=ev=>{if(ev.code===4401){$('#wsstat').textContent='Stream: auth failed';return}const wait=Math.min(30000,1500*Math.pow(2,S.wsRetry++));$('#wsstat').textContent='Stream: reconnecting in '+Math.round(wait/1000)+'s';S.wsTimer=setTimeout(connect,wait)}}
 +if(!S.key)askKey();else{api('/api/status').then(setConn).catch(()=>{});go();connect();setInterval(()=>{if(S.key)api('/api/status').then(setConn).catch(()=>{});if(S.page==='xauusd'&&S.key)go()},20000)}
  </script></body></html>"""
  
  
-@@ -2384,6 +2712,10 @@
+@@ -2384,6 +2757,10 @@
              "# TELEGRAM_BOT_TOKEN=\n# TELEGRAM_CHAT_ID=\n# CALENDAR_URL=\n"
              "# MT5_PATH=\n# MT5_LOGIN=\n# MT5_PASSWORD=\n# MT5_SERVER=\n"
              "# Set to 1 to show your MT5 balance/equity on the dashboard (off by default).\n# MT5_SHARE_ACCOUNT=0\n", encoding="utf-8")
@@ -1087,7 +1151,7 @@
          created = True
      load_dotenv(str(env_path))
      cfg = Config.from_env()
-@@ -2424,8 +2756,13 @@
+@@ -2424,8 +2801,13 @@
          return app, engine, cfg, created
      cfg.port = find_free_port(cfg.host, cfg.port)
      url = f"http://{cfg.host}:{cfg.port}/"
@@ -1102,7 +1166,7 @@
      print("Close this window to stop APEX.\n")
      if open_browser:
          threading.Timer(2.0, lambda: webbrowser.open(f"{url}?k={cfg.api_key}")).start()
-@@ -3554,5 +3891,123 @@
+@@ -3554,5 +3936,134 @@
      assert len(shown["strategies_enabled"]) == 10
  
  
@@ -1222,6 +1286,17 @@
 +    assert st == ConnectionState.LIVE and err == ""
 +    pf = eng.preflight()
 +    assert pf["mt5_connected"] is True and pf["symbols_selected"] == 2
++
++
++def test_notifier_telegram_result_and_clear_action_text():
++    res = Notifier("", "").telegram_result("hello")
++    assert res["configured"] is False and res["sent"] is False
++    txt = Notifier.signal_text({
++        "symbol": "EURUSD", "direction": "sell", "timeframe": "M15", "strategy": "fvg_retest",
++        "entry": 1.0842, "sl": 1.0865, "tp1": 1.0805, "tp2": 1.078, "tp3": 1.075,
++        "rr": 1.61, "confidence": 79, "risk": {"lots": 0.21, "risk_amount": 48.3},
++    })
++    assert "NEW SIGNAL EURUSD SELL" in txt and "Action: SELL EURUSD" in txt and "0.21 lots" in txt
 +
 +
  if __name__ == "__main__":

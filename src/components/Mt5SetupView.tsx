@@ -97,6 +97,34 @@ export function Mt5SetupView() {
   const [shareAccount, setShareAccount] = useState(false);
   const [copiedEnv, setCopiedEnv] = useState(false);
   const [errorQuery, setErrorQuery] = useState('');
+  const [previewAlert, setPreviewAlert] = useState<'buy' | 'sell' | null>(null);
+
+  const playPreviewChime = () => {
+    try {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      [523.25, 659.25].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.08, ctx.currentTime + i * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.14 + 0.3);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + i * 0.14);
+        osc.stop(ctx.currentTime + i * 0.14 + 0.32);
+      });
+    } catch {
+      // Ignore blocked audio contexts
+    }
+  };
+
+  const triggerPreviewAlert = (dir: 'buy' | 'sell') => {
+    playPreviewChime();
+    setPreviewAlert(dir);
+  };
 
   useEffect(() => {
     try {
@@ -379,6 +407,80 @@ export function Mt5SetupView() {
           </div>
         </section>
       </div>
+
+      {/* Instant BUY / SELL Alerts & Telegram Setup */}
+      <section className="bg-[#10141b] border border-[#1f2633] rounded-lg p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-slate-100">Instant BUY / SELL Signal Alerts &amp; Telegram Delivery</h2>
+            <p className="text-xs text-slate-400">
+              When a confirmed setup passes all rules, the patched system plays a chime, pins an in-page BUY/SELL banner, fires a desktop notification, and sends the exact entry/SL/TP/lot message to Telegram.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => triggerPreviewAlert('buy')}
+              className="px-3 py-1.5 text-xs font-medium rounded-md border border-emerald-700/70 text-emerald-300 hover:bg-emerald-950/40 whitespace-nowrap"
+            >
+              Preview BUY alert
+            </button>
+            <button
+              onClick={() => triggerPreviewAlert('sell')}
+              className="px-3 py-1.5 text-xs font-medium rounded-md border border-red-800/70 text-red-300 hover:bg-red-950/40 whitespace-nowrap"
+            >
+              Preview SELL alert
+            </button>
+          </div>
+        </div>
+
+        {previewAlert && (
+          <div
+            className={`rounded-md p-3.5 border text-xs flex flex-wrap items-center justify-between gap-3 ${
+              previewAlert === 'buy'
+                ? 'bg-[#0d1714] border-emerald-800/70 text-emerald-100'
+                : 'bg-[#180f12] border-red-800/70 text-red-100'
+            }`}
+          >
+            <div className="font-mono tabular-nums space-y-0.5">
+              <div className="font-semibold">
+                {previewAlert === 'buy' ? 'BUY XAUUSD (M5)' : 'SELL EURUSD (M15)'} — preview alert (not live)
+              </div>
+              <div className="text-slate-300">
+                {previewAlert === 'buy'
+                  ? 'Entry: 2014.32 · SL: 2010.85 · TP1: 2019.95 · TP2: 2023.40 · TP3: 2027.15 · RR 1:1.62 · 0.14 lots'
+                  : 'Entry: 1.08420 · SL: 1.08650 · TP1: 1.08050 · TP2: 1.07800 · TP3: 1.07500 · RR 1:1.61 · 0.21 lots'}
+              </div>
+            </div>
+            <button
+              onClick={() => setPreviewAlert(null)}
+              className="px-2.5 py-1 rounded border border-[#2a3344] text-slate-300 hover:bg-[#19202d]"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <div className="grid md:grid-cols-3 gap-4 pt-1 text-xs">
+          <div className="p-3.5 rounded-md bg-[#0b0e13] border border-[#1f2633] space-y-1">
+            <div className="font-medium text-slate-200">1. Create a Telegram bot</div>
+            <p className="text-slate-400 leading-relaxed">
+              Open <span className="font-mono text-slate-200">@BotFather</span> in Telegram, run <span className="font-mono text-slate-200">/newbot</span>, and paste the token into <span className="font-mono text-slate-200">TELEGRAM_BOT_TOKEN</span> in your local <span className="font-mono text-slate-200">.env</span>.
+            </p>
+          </div>
+          <div className="p-3.5 rounded-md bg-[#0b0e13] border border-[#1f2633] space-y-1">
+            <div className="font-medium text-slate-200">2. Add your chat ID</div>
+            <p className="text-slate-400 leading-relaxed">
+              Send one message to your bot, then put your numeric chat ID into <span className="font-mono text-slate-200">TELEGRAM_CHAT_ID</span> inside the same local <span className="font-mono text-slate-200">.env</span> file.
+            </p>
+          </div>
+          <div className="p-3.5 rounded-md bg-[#0b0e13] border border-[#1f2633] space-y-1">
+            <div className="font-medium text-slate-200">3. Verify delivery</div>
+            <p className="text-slate-400 leading-relaxed">
+              Click <span className="font-mono text-slate-200">Test alert</span> in the live APEX dashboard (calls <span className="font-mono text-slate-200">POST /api/notify/test</span>) or query <span className="font-mono text-slate-200">GET /api/latest-signal</span> anytime.
+            </p>
+          </div>
+        </div>
+      </section>
 
       {/* MT5 Error Lookup */}
       <section className="bg-[#10141b] border border-[#1f2633] rounded-lg overflow-hidden">
